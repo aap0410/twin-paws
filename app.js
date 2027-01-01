@@ -1,16 +1,12 @@
-// Twin Paws: client side lookalike retrieval.
+// Twin Paws: lookalike search, need ranking and the pet check, all in the page.
 //
-// Everything here must match what Stage E measured on Kaggle, or the numbers in
-// RESULTS.md describe a different system than the one a judge will click.
-// Two details are easy to get wrong and both are load bearing:
-//
-//   1. Product quantisation was trained and applied to the RAW folded vectors.
-//      The L2 normalisation happens AFTER decoding, so a reconstructed vector's
-//      norm depends on its own codes. That is why scoring needs two lookup
-//      tables, not one.
-//   2. The index is filtered to the species the user picked, and anything
-//      scoring above 0.999 is dropped, which is how Stage B excluded a photo
-//      retrieving itself. Both rules are copied from the measured configuration.
+// Three rules keep this identical to what the notebook measured:
+//   1. Codes were trained on raw vectors and normalised after decoding, so the
+//      score needs two lookup tables, one for the dot product and one for the norm.
+//   2. Only the chosen species is searched, and near identical photos (over 0.999)
+//      are dropped, so a reposted picture cannot win.
+//   3. Need only reorders the 12 closest lookalikes. It never adds a pet that does
+//      not look like yours.
 
 const SHARD = "shard/";
 const IMG = 224;
@@ -19,12 +15,18 @@ const MEAN = [0.485, 0.456, 0.406];
 const STD = [0.229, 0.224, 0.225];
 const TOPK = 12;
 const DEDUP = 0.999;
+const FEATURED = 3;
+const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
+const ORT_FILES = {
+  mjs: ["ort-wasm-simd-threaded.mjs", "sha384-SyfqCcawqO3udRV2twBwYuuR4Wh7Nj/yfAxyfN6UltDOh5VTrJH4aT9HfEvthS02"],
+  wasm: ["ort-wasm-simd-threaded.wasm", "sha384-t24pimTffN4djMKJaYLDupLzilNBHTgwqbjacQNJObCC4RrMH4UjfZgDkwHEU04k"],
+};
 
 const $ = (id) => document.getElementById(id);
 const state = {
   meta: null, codes: null, book: null, sqTable: null,
   sp: null, dim: 0, m: 0, sub: 0, n: 0,
-  session: null, inputName: "x", bytes: 0, ready: false,
+  session: null, inputName: "x", bytes: 0, ready: false, model: null,
 };
 
 function say(msg, bad) {
@@ -33,7 +35,7 @@ function say(msg, bad) {
   el.classList.toggle("bad", !!bad);
 }
 
-const fmtBytes = (b) => (b / 1048576).toFixed(2) + " MB";
+const fmtBytes = (b) => (b / 1e6).toFixed(2) + " MB";
 const ms = (t) => (t < 1 ? t.toFixed(2) : Math.round(t)) + " ms";
 
 // --- float16 ---------------------------------------------------------------
@@ -66,6 +68,7 @@ async function loadShard() {
   const t0 = performance.now();
   const [metaBuf, codesBuf, bookBuf] = await Promise.all([
     grab("meta.json"), grab("codes.u8.bin"), grab("codebook.f16.bin"),
+    fetch("model.json").then(r => r.json()).then(m => { state.model = m; }),
   ]);
 
   state.meta = JSON.parse(new TextDecoder().decode(metaBuf));
@@ -103,20 +106,33 @@ async function loadShard() {
 
   const sl = $("sourceline");
   if (sl && state.meta.license_name) {
-    sl.innerHTML = `Index photos from ${state.meta.source}, each one carrying a `
-      + `<a href="${state.meta.license}" target="_blank" rel="noopener noreferrer">`
-      + `${state.meta.license_name}</a> licence. Photographers are credited on every card.`;
+    const a = Object.assign(el("a", "", state.meta.license_name), { href: web(state.meta.license), target: "_blank", rel: "noopener noreferrer" });
+    sl.replaceChildren(`Photos from ${state.meta.source}, cropped, under `, a, ". Each photographer is credited beside the photo.");
   }
   $("dIndex").textContent =
-    `${state.n.toLocaleString()} pets, ${state.m} B each, ${state.meta.backbone}`;
+    `${state.sp.filter(Boolean).length.toLocaleString()} pets, ${state.m} B each, ${state.meta.backbone}`;
   return performance.now() - t0;
 }
 
 async function loadEncoder() {
   const t0 = performance.now();
-  ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
+  // The runtime comes from a public CDN, so check every byte against a known hash.
+  const pinned = async ([name, integrity]) => {
+    const r = await fetch(ORT + name, { integrity });
+    if (!r.ok) throw new Error("the runtime did not load");
+    return r.arrayBuffer();
+  };
+  const [gz, mjs, wasm] = await Promise.all([
+    grab("folded_int8.onnx.gz"), pinned(ORT_FILES.mjs), pinned(ORT_FILES.wasm)]);
+  const local = (b, type) => URL.createObjectURL(new Blob([b], { type }));
+  ort.env.wasm.wasmPaths = { mjs: local(mjs, "text/javascript"), wasm: local(wasm, "application/wasm") };
   ort.env.wasm.numThreads = 1;
-  const buf = await grab("folded_int8.onnx");
+  let buf = new Uint8Array(gz);
+  // Some hosts unpack .gz files on the way. Only unpack if it is still packed.
+  if (buf[0] === 0x1f && buf[1] === 0x8b) {
+    const plain = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"));
+    buf = new Uint8Array(await new Response(plain).arrayBuffer());
+  }
   state.session = await ort.InferenceSession.create(buf, {
     executionProviders: ["wasm"], graphOptimizationLevel: "all",
   });
@@ -171,7 +187,7 @@ async function encode(img) {
 // Both the numerator and the squared norm decompose into one lookup per
 // subspace, so a query costs M*256 multiply adds to build the tables and M
 // lookups per pet after that.
-function search(q, species, k, dedup = true) {
+function search(q, species, k, dedup = true, skip = -1) {
   const { m, sub, n, codes, book, sqTable, sp, meta } = state;
   const nc = meta.ncent;
 
@@ -188,7 +204,7 @@ function search(q, species, k, dedup = true) {
   const best = [];
   let worst = -Infinity;
   for (let j = 0; j < n; j++) {
-    if (sp[j] !== species) continue;
+    if (sp[j] !== species || j === skip) continue;
     const base = j * m;
     let num = 0, sq = 0;
     for (let i = 0; i < m; i++) {
@@ -211,114 +227,115 @@ function search(q, species, k, dedup = true) {
   return best;
 }
 
-// --- rendering -------------------------------------------------------------
-const L = { breed: {}, colour: {} };
-
-function ageText(months) {
-  if (months === 0) return "under a month";
-  if (months < 12) return `${months} month${months === 1 ? "" : "s"}`;
-  const y = Math.floor(months / 12);
-  return `${y} year${y === 1 ? "" : "s"}`;
+// --- is there a pet here? ---------------------------------------------------
+// A small linear classifier on the same 64 numbers: dog, cat or neither.
+function whatIsIt(q) {
+  const { weights, bias } = state.model.pet;      // rows: neither, dog, cat
+  const z = bias.map((b, r) => b + weights[r].reduce((a, w, t) => a + w * q[t], 0));
+  const top = Math.max(...z);
+  const e = z.map((v) => Math.exp(v - top));
+  const sum = e.reduce((a, b) => a + b, 0);
+  return { none: e[0] / sum, 1: e[1] / sum, 2: e[2] / sum };
 }
 
-// --- thumbnails ------------------------------------------------------------
-// Two index shapes. The PetFinder index keeps one JPEG per pet on disk. The
-// public index packs every thumbnail into one file and records a byte offset
-// per pet, so the host serves one object instead of thousands and a search
-// moves only the dozen ranges it needs. If the host ignores Range and sends the
-// whole file, notice it, keep that copy and slice it here instead.
-const thumbCache = new Map();
-let thumbsWhole = null;
-let rangeWorks = null;
-
-function packed() {
-  return !!(state.meta && state.meta.pets.length
-            && state.meta.pets[0].o !== undefined);
+// --- who is likely to wait longest? -----------------------------------------
+// The points model from the notebook. `f` on each pet is a bit per listing fact.
+function need(p) {
+  const { base, points } = state.model.need;
+  let z = base;
+  const why = [];
+  points.forEach(([name, w], i) => {
+    if (!((p.f >> i) & 1)) return;
+    z += w;
+    if (w > 0.1 && state.model.need.say[name]) why.push([w, state.model.need.say[name]]);
+  });
+  why.sort((a, b) => b[0] - a[0]);
+  return { chance: 1 / (1 + Math.exp(-z)), why: why.slice(0, 2).map((x) => x[1]) };
 }
 
-async function thumbURL(p) {
-  if (!packed()) return `thumbs/${p.id}.jpg`;
-  const key = `${p.o}:${p.n}`;
-  if (thumbCache.has(key)) return thumbCache.get(key);
+const has = (p, name) => (p.f >> state.model.need.points.findIndex((x) => x[0] === name)) & 1;
+function ageWords(p) {
+  for (const a of ["3 to 6 months old", "7 to 12 months old", "1 to 3 years old", "over 3 years old"])
+    if (has(p, a)) return a[0].toUpperCase() + a.slice(1);
+  return "Under 3 months old";
+}
 
-  let bytes = null;
-  if (rangeWorks !== false) {
-    try {
-      const r = await fetch(SHARD + "thumbs.bin", {
-        headers: { Range: `bytes=${p.o}-${p.o + p.n - 1}` },
-      });
-      const buf = new Uint8Array(await r.arrayBuffer());
-      if (r.status === 206 && buf.length === p.n) {
-        rangeWorks = true;
-        bytes = buf;
-      } else {
-        rangeWorks = false;
-        thumbsWhole = buf;
-      }
-    } catch {
-      rangeWorks = false;
-    }
+// --- photos ------------------------------------------------------------------
+// One small file per pet, so a search loads twelve of them and nothing more.
+const photoURL = (p) => `${SHARD}photos/${String(p.i).padStart(6, "0")}.jpg`;
+const calm = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+
+// --- results ------------------------------------------------------------------
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
+const web = (u) => (/^https:\/\//.test(u) ? u : "#");      // links from the data file must be plain web links
+const kindOf = (p) => (p.sp === 1 ? "dog" : "cat");
+
+function credit(p) {
+  const a = el("a", "credit", `Photo: ${p.au}`);
+  a.href = web(p.ln); a.target = "_blank"; a.rel = "noopener noreferrer";
+  a.title = `${p.au}, ${state.meta.license_name}`;
+  return a;
+}
+
+function card(hit, big, n, mine) {
+  const [j, score] = hit, p = state.meta.pets[j], nd = need(p);
+  const c = el("article", big ? "card big" : "card");
+  const shot = el("div", "shot");
+  const im = new Image();
+  im.alt = `Lookalike ${kindOf(p)} ${n}`;
+  shot.append(im);
+  let tries = 0;
+  im.onerror = () => {
+    if (!tries++) return setTimeout(() => { im.src = photoURL(p) + "?again"; }, 800);
+    shot.classList.add("gone"); im.remove(); shot.textContent = "Photo unavailable";
+    b.disabled = true;                 // nobody should be asked to help a pet they cannot see
+    say("Some photos did not load. Check your connection and search again.", true);
+  };
+  im.src = photoURL(p);
+  c.append(shot);
+  const body = el("div", "body");
+  if (big) {
+    const tenths = Math.round(nd.chance * 10);
+    body.append(el("p", "need", `Estimate: ${tenths < 1 ? "less than 1" : tenths} in 10 chance of still waiting after 100 days`));
+    body.append(el("p", "facts", nd.why.length ? `Longer waits go with: ${nd.why.join(", ")}` : ageWords(p)));
+  } else {
+    body.append(el("p", "facts", ageWords(p)));
   }
-  if (bytes === null) {
-    if (!thumbsWhole) {
-      const r = await fetch(SHARD + "thumbs.bin");
-      thumbsWhole = new Uint8Array(await r.arrayBuffer());
-    }
-    bytes = thumbsWhole.subarray(p.o, p.o + p.n);
-  }
-  const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
-  thumbCache.set(key, url);
-  return url;
+  body.append(el("p", "match", `${Math.round(score * 100)}% visual match`));
+  const b = el("button", big ? "help" : "help quiet", `Help this ${kindOf(p)}`);
+  b.setAttribute("aria-label", `Help lookalike ${kindOf(p)} ${n}`);
+  b.addEventListener("click", () => openGive(p, mine, nd));
+  body.append(b, credit(p));
+  c.append(body);
+  return c;
 }
 
-function escapeHTML(t) {
-  return String(t).replace(/[&<>"']/g, c => (
-    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-
-function describe(p) {
-  // The public index carries no breed labels, and CC BY 2.0 requires the
-  // photographer's name wherever the photo appears, so that is the caption.
-  if (p.au !== undefined) {
-    return { title: p.sp === 1 ? "Dog" : "Cat",
-             meta: `Photo by ${p.au}`,
-             href: p.ln || null };
-  }
-  return { title: L.breed[p.b1] || `Breed #${p.b1}`,
-           meta: `${L.colour[p.c1] || `Colour #${p.c1}`} · ${ageText(p.age)}`,
-           href: null };
-}
-
-function render(hits) {
-  const wrap = $("results");
-  wrap.innerHTML = "";
-  for (const [j, score] of hits) {
-    const p = state.meta.pets[j];
-    const card = document.createElement("article");
-    card.className = "card";
-    card.dataset.i = p.i;
-    const d = describe(p);
-    const credit = d.href
-      ? `<a class="meta credit" href="${d.href}" target="_blank" rel="noopener noreferrer">${escapeHTML(d.meta)}</a>`
-      : `<p class="meta">${escapeHTML(d.meta)}</p>`;
-    card.innerHTML = `
-      <div class="thumb"><span>${p.sp === 1 ? "Dog" : "Cat"}</span></div>
-      <h3>${escapeHTML(d.title)}</h3>
-      ${credit}
-      <p class="score"><span style="width:${Math.max(0, score * 100).toFixed(0)}%"></span></p>
-      <p class="num">${score.toFixed(3)} similarity</p>`;
-    const t = card.querySelector(".thumb");
-    thumbURL(p).then(src => {
-      if (!src) return;
-      const im = new Image();
-      im.onload = () => { t.innerHTML = ""; t.appendChild(im); };
-      im.onerror = () => {};
-      im.alt = d.title;
-      im.src = src;
-    }).catch(() => {});
-    wrap.appendChild(card);
-  }
+let last = null;      // the latest answer, so the order switch can redraw it
+function render() {
+  const { hits, mine, species } = last, word = species === 1 ? "dogs" : "cats";
+  const byNeed = $("needFirst").checked;
+  const ranked = byNeed
+    ? [...hits].sort((a, b) => need(state.meta.pets[b[0]]).chance - need(state.meta.pets[a[0]]).chance) : hits;
+  const top = ranked.slice(0, FEATURED), rest = hits.filter((h) => !top.includes(h));
+  $("mineBig").src = mine.src;
+  $("resTitle").textContent = byNeed ? `Three lookalike ${word} who may wait longest` : `The three closest lookalike ${word}`;
+  $("featured").replaceChildren(...top.map((h, i) => card(h, true, i + 1, mine)));
+  $("results").replaceChildren(...rest.map((h, i) => card(h, false, FEATURED + i + 1, mine)));
+  $("restWrap").hidden = !rest.length;
   $("resultsWrap").hidden = false;
+  $("give").hidden = true;
+}
+
+function clearResults() {
+  last = null;
+  $("resultsWrap").hidden = true;
+  $("give").hidden = true;
+  $("force").hidden = true;
 }
 
 // --- self test -------------------------------------------------------------
@@ -347,72 +364,103 @@ async function selfTest() {
   $("selftest").classList.toggle("bad", !ok);
 }
 
-async function loadLabels() {
-  try {
-    const r = await fetch("labels.json");
-    if (!r.ok) return;
-    const j = await r.json();
-    Object.assign(L.breed, j.breed || {});
-    Object.assign(L.colour, j.colour || {});
-  } catch { /* labels are optional */ }
+// --- wiring ----------------------------------------------------------------
+let current = null, job = 0, held = null;
+const species = () => Number(document.querySelector('input[name="sp"]:checked').value);
+
+// `own` is the index row of a sample photo, left out of its own results.
+function showPhoto(src, own = -1) {
+  clearResults();
+  current = null;
+  const img = new Image();
+  const mineJob = ++job;
+  img.onload = () => {
+    if (mineJob !== job) return;
+    if (held) URL.revokeObjectURL(held);
+    held = src.startsWith("blob:") ? src : null;
+    img.sample = own >= 0 ? state.meta.pets[own].au : "";
+    current = { img, own, q: null };
+    $("drop").setAttribute("aria-label", "Your pet's photo. Change photo");
+    $("preview").src = img.src;
+    $("preview").hidden = false;
+    $("dropText").hidden = true;
+    if (state.ready) run(true); else say("Photo ready. Still loading the search…");
+  };
+  img.onerror = () => {
+    if (mineJob !== job) return;
+    $("preview").hidden = true;
+    $("dropText").hidden = false;
+    say("That file could not be read as a photo. Try a JPG or PNG.", true);
+  };
+  img.src = src;
 }
 
-// --- wiring ----------------------------------------------------------------
-let current = null;
-
-function showPhoto(file) {
-  const img = new Image();
-  img.onload = () => {
-    current = img;
-    const pv = $("preview");
-    pv.src = img.src;
-    pv.hidden = false;
-    $("dropText").hidden = true;
-    $("go").disabled = !state.ready;
-    say(state.ready ? "Ready." : "Still loading the index…");
-  };
-  img.onerror = () => say("That file could not be read as an image.", true);
-  img.src = URL.createObjectURL(file);
+// auto: choose dog or cat from the photo, and stop if it shows neither.
+async function run(auto, force = false) {
+  const c = current, mineJob = job;
+  if (!c || !state.ready) return;
+  say("Looking…");
+  clearResults();
+  try {
+    await new Promise((r) => setTimeout(r, 20));       // let the page paint first
+    const t0 = performance.now();
+    if (!c.q) c.q = await encode(c.img);
+    const t1 = performance.now();
+    if (mineJob !== job) return;
+    const g = whatIsIt(c.q);
+    if (auto && !force && g.none > state.model.pet.stop) {
+      say("I can't see a dog or cat clearly in this photo. Try one where your pet fills most of the frame.", true);
+      $("force").hidden = false;
+      return;
+    }
+    if (auto) document.querySelector(`input[name="sp"][value="${g[1] >= g[2] ? 1 : 2}"]`).checked = true;
+    const sp = species();
+    const t2 = performance.now();
+    const hits = search(c.q, sp, TOPK, true, c.own);
+    const t3 = performance.now();
+    $("dEncode").textContent = ms(t1 - t0);
+    $("dSearch").textContent = ms(t3 - t2);
+    last = { hits, mine: c.img, species: sp };
+    render();
+    const n = state.sp.reduce((a, x) => a + (x === sp ? 1 : 0), 0).toLocaleString();
+    say(`Searched ${n} ${sp === 1 ? "dogs" : "cats"} on this device.`);
+    $("resultsWrap").scrollIntoView({ behavior: calm(), block: "start" });
+    $("resTitle").focus({ preventScroll: true });
+  } catch (err) {
+    say("Search failed: " + err.message, true);
+    console.error(err);
+  }
 }
 
 function wire() {
   const drop = $("drop"), file = $("file");
+  const take = (f) => f && showPhoto(URL.createObjectURL(f));
   drop.addEventListener("click", () => file.click());
-  drop.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); file.click(); }
-  });
-  file.addEventListener("change", () => file.files[0] && showPhoto(file.files[0]));
+  file.addEventListener("click", (e) => e.stopPropagation());
+  file.addEventListener("change", () => { take(file.files[0]); file.value = ""; });
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => {
-    e.preventDefault();
-    drop.classList.remove("over");
-    const f = e.dataTransfer.files[0];
-    if (f) showPhoto(f);
-  });
+  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); take(e.dataTransfer.files[0]); });
+  document.querySelectorAll('input[name="sp"]').forEach((r) => r.addEventListener("change", () => run(false)));
+  $("needFirst").addEventListener("change", () => last && render());
+  $("force").addEventListener("click", () => run(true, true));
+}
 
-  $("go").addEventListener("click", async () => {
-    if (!current || !state.ready) return;
-    $("go").disabled = true;
-    say("Looking…");
-    try {
-      const t0 = performance.now();
-      const q = await encode(current);
-      const t1 = performance.now();
-      const species = Number(document.querySelector('input[name="sp"]:checked').value);
-      const hits = search(q, species, TOPK);
-      const t2 = performance.now();
-      $("dEncode").textContent = ms(t1 - t0);
-      $("dSearch").textContent = ms(t2 - t1);
-      render(hits);
-      say(`Found ${hits.length} matches among ${state.sp.reduce((a, s) => a + (s === species ? 1 : 0), 0).toLocaleString()} pets.`);
-    } catch (err) {
-      say("Search failed: " + err.message, true);
-      console.error(err);
-    } finally {
-      $("go").disabled = false;
-    }
+async function samples() {
+  const { probes } = await (await fetch("probes.json")).json();
+  probes.forEach((p, n) => {
+    const pet = state.meta.pets[p.i];
+    const b = el("button", "sample");
+    b.type = "button";
+    b.setAttribute("aria-label", `Try sample ${kindOf(pet)} photo ${n + 1}`);
+    b.title = `Photo: ${pet.au}, ${state.meta.license_name}`;
+    const im = new Image();
+    im.src = p.photo; im.alt = "";
+    b.append(im);
+    b.addEventListener("click", () => showPhoto(p.photo, p.i));
+    $("samples").append(b);
   });
+  $("sampleCredit").textContent = "Sample photos: " + probes.map((p) => state.meta.pets[p.i].au).join(", ") + ` (${state.meta.license_name}). A sample is left out of its own results.`;
 }
 
 // Encode a photo that is already in the index and report where its own row
@@ -437,21 +485,22 @@ async function probe(url, species, expectI) {
   };
 }
 
-window.twinpaws = { state, search, encode, preprocess, probe };
+window.twinpaws = { state, search, encode, preprocess, probe, need, whatIsIt };
 
 (async function main() {
   wire();
   try {
+    if (typeof DecompressionStream === "undefined") throw new Error("this browser is too old for the search. Please update it, or try another one.");
     if (typeof ort === "undefined") throw new Error("the runtime did not load");
-    const tShard = await loadShard();
-    say("Index loaded. Starting the encoder…");
-    const tBoot = await loadEncoder();
+    const t0 = performance.now();
+    await loadShard();
+    await samples();
+    say("Loading the search, about 5 MB, once…");
+    await loadEncoder();
     state.ready = true;
-    $("dBytes").textContent = fmtBytes(state.bytes);
-    $("dBoot").textContent = ms(tShard + tBoot);
-    say(current ? "Ready." : "Ready. Choose a photo.");
-    $("go").disabled = !current;
-    await loadLabels();
+    $("dBytes").textContent = `${fmtBytes(state.bytes)}, plus the AI runtime (about 2.5 MB)`;
+    $("dBoot").textContent = ms(performance.now() - t0);
+    if (current) run(true); else say("Ready. Choose a photo.");
     await selfTest();
   } catch (err) {
     say("Could not start: " + err.message, true);
