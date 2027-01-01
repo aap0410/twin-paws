@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twin Paws</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Twin Paws</h1>
+  <p class="tag">Find the shelter pets that look most like yours. Every photo stays on your device.</p>
+</header>
+
+<main>
+  <section id="ask">
+    <div id="drop" tabindex="0" role="button" aria-label="Choose a photo">
+      <img id="preview" alt="" hidden>
+      <div id="dropText">
+        <strong>Drop a photo here</strong>
+        <span>or click to choose one</span>
+      </div>
+      <input id="file" type="file" accept="image/*" hidden>
+    </div>
+
+    <div class="controls">
+      <fieldset>
+        <legend>Looking for</legend>
+        <label><input type="radio" name="sp" value="1" checked> Dogs</label>
+        <label><input type="radio" name="sp" value="2"> Cats</label>
+      </fieldset>
+      <button id="go" disabled>Find lookalikes</button>
+    </div>
+
+    <p id="status" role="status">Loading the index…</p>
+  </section>
+
+  <section id="resultsWrap" hidden>
+    <h2>Closest matches</h2>
+    <div id="results"></div>
+  </section>
+
+  <section id="panel">
+    <h2>What just happened</h2>
+    <dl id="diag">
+      <div><dt>Index</dt><dd id="dIndex">…</dd></div>
+      <div><dt>Downloaded</dt><dd id="dBytes">…</dd></div>
+      <div><dt>Encoder ready</dt><dd id="dBoot">…</dd></div>
+      <div><dt>Encode photo</dt><dd id="dEncode">…</dd></div>
+      <div><dt>Search</dt><dd id="dSearch">…</dd></div>
+      <div><dt>Server cost per search</dt><dd>$0.00</dd></div>
+    </dl>
+    <p class="note">
+      The photo is never uploaded. The encoder runs in this tab, the index is 32 bytes
+      per pet, and the search compares your photo against every pet of the species you
+      picked. Nothing leaves the device, so a shelter pays for static hosting and
+      nothing per search.
+    </p>
+    <p class="note" id="selftest"></p>
+  </section>
+</main>
+
+<footer>
+  <p>Pet records come from the PetFinder.my dataset used in the AI Fur Good competition.
+  Matching is visual similarity only, not a recommendation about any animal.</p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

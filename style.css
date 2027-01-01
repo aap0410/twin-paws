@@ -1,0 +1,119 @@
+:root {
+  --ink: #23201d;
+  --soft: #6d645c;
+  --line: #e6ded5;
+  --bg: #fbf8f4;
+  --card: #fff;
+  --accent: #c2622d;
+  --accent-soft: #f6e7dc;
+  --bad: #a42a1e;
+}
+* { box-sizing: border-box; }
+/* Several elements here are display:grid or display:flex, which both beat the
+   hidden attribute's user agent display:none. Without this, hiding something
+   in JavaScript silently does nothing. */
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  font: 16px/1.55 ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+header {
+  padding: 2.6rem 1.25rem 1.4rem;
+  text-align: center;
+}
+h1 {
+  margin: 0;
+  font-size: clamp(2rem, 5vw, 2.9rem);
+  letter-spacing: -0.02em;
+}
+.tag { margin: .5rem auto 0; max-width: 34rem; color: var(--soft); }
+main {
+  max-width: 62rem;
+  margin: 0 auto;
+  padding: 0 1.25rem 3rem;
+  display: grid;
+  gap: 2rem;
+}
+h2 { font-size: 1.1rem; letter-spacing: .04em; text-transform: uppercase; color: var(--soft); margin: 0 0 .9rem; }
+
+#drop {
+  border: 2px dashed var(--line);
+  border-radius: 16px;
+  background: var(--card);
+  min-height: 15rem;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color .15s, background .15s;
+}
+#drop:hover, #drop:focus-visible, #drop.over { border-color: var(--accent); background: var(--accent-soft); outline: none; }
+#dropText { text-align: center; display: grid; gap: .25rem; color: var(--soft); }
+#dropText strong { color: var(--ink); font-size: 1.05rem; }
+#preview { max-height: 20rem; max-width: 100%; display: block; }
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 1rem;
+}
+fieldset { border: 0; padding: 0; margin: 0; display: flex; gap: 1rem; align-items: center; }
+legend { float: left; margin-right: .75rem; color: var(--soft); font-size: .9rem; }
+fieldset label { display: inline-flex; gap: .35rem; align-items: center; cursor: pointer; }
+button {
+  font: inherit;
+  font-weight: 600;
+  padding: .7rem 1.5rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+button:disabled { background: #cfc6bc; cursor: not-allowed; }
+#status { color: var(--soft); font-size: .92rem; margin: .8rem 0 0; }
+.bad { color: var(--bad); }
+
+#results {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+  gap: 1rem;
+}
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: .75rem;
+  display: grid;
+  gap: .3rem;
+}
+.thumb {
+  aspect-ratio: 1;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: var(--accent);
+  font-weight: 600;
+}
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.card h3 { margin: .35rem 0 0; font-size: .95rem; line-height: 1.3; }
+.meta { margin: 0; color: var(--soft); font-size: .85rem; }
+.score { margin: .35rem 0 0; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.score span { display: block; height: 100%; background: var(--accent); }
+.num { margin: 0; font-size: .78rem; color: var(--soft); font-variant-numeric: tabular-nums; }
+
+#panel { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 1.4rem; }
+#diag { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem; margin: 0 0 1rem; }
+#diag div { display: grid; gap: .15rem; }
+#diag dt { font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--soft); }
+#diag dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.note { color: var(--soft); font-size: .88rem; margin: .6rem 0 0; }
+footer { border-top: 1px solid var(--line); padding: 1.5rem 1.25rem 2.5rem; text-align: center; }
+footer p { max-width: 42rem; margin: 0 auto; color: var(--soft); font-size: .82rem; }

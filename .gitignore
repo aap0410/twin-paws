@@ -1,0 +1,13 @@
+# The index artifacts are never committed. Anything built from the PetFinder.my
+# competition data cannot be redistributed (see README, "About the data"), and
+# the files are large besides.
+shard/
+thumbs/
+probe/
+labels.json
+probes.json
+selftest.json
+*.onnx
+*.bin
+*.zip
+__pycache__/
