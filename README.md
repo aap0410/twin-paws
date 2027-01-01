@@ -91,6 +91,42 @@ participants may use it. The public demo builds its index from an openly
 licensed pet photo set instead. The pipeline is identical either way: point
 `find_data_root` at a directory of photos with a CSV beside it.
 
+### What the live demo searches
+
+`shard/` holds a second index, built by `pipeline/stage_f_open_index.py` from
+**Open Images** cat and dog boxes in the validation and test splits. A row is
+kept only when its own `License` field is exactly CC BY 2.0, which permits
+redistribution and derivative works with attribution. Google's own instruction
+is to verify the licence per image rather than trust a blanket claim, so the
+filter reads the per image field and keeps nothing else. Of 7,769 cat and dog
+photos, all 7,769 carried CC BY 2.0; 7,226 also had a thumbnail URL, a named
+author and a box covering at least 8% of the frame. 6,129 were still
+downloadable, giving 5,078 dogs and 1,051 cats.
+
+Every card credits its photographer and links to the original page, because
+CC BY 2.0 requires attribution wherever the photo appears.
+
+Oxford-IIIT Pet was the obvious candidate and was rejected: it offers
+CC BY-SA 4.0 but also states that copyright remains with the original owners
+of the images, and never resolves whether the grant covers the image files.
+Ambiguous resolves to no.
+
+### Thumbnails in one file
+
+GitHub's web uploader refuses 100 files at a time, and 6,129 loose thumbnails
+would be 6,129 requests. They are concatenated into a single `thumbs.bin`, and
+each pet carries a byte offset and length. The page fetches only the twelve it
+is about to draw, with HTTP `Range`:
+
+```
+12 range requests, 20,418 bytes total, for a twelve card search
+```
+
+If a host ignores `Range` and returns the whole file, the page notices that the
+response was not a 206 of the expected length, keeps the bytes it was given and
+slices every later thumbnail out of them. Both paths were exercised; both draw
+the same twelve cards.
+
 ## Building an index
 
 1. Run `pipeline/stage_e_shipping.py` to train the projection, quantise the
@@ -99,6 +135,12 @@ licensed pet photo set instead. The pipeline is identical either way: point
    names.
 3. Drop the outputs into `shard/` and `thumbs/` beside `index.html`.
 4. Serve the directory. Any static host will do.
+
+For the openly licensed index the demo actually serves, run
+`pipeline/stage_f_open_index.py` instead of steps 1 and 2. It fetches the Open
+Images manifests, filters by per image licence, downloads and crops the photos,
+reuses the Stage E encoder exactly, and writes `shard/` with `thumbs.bin`
+packed and `meta.json` carrying the attribution.
 
 `tools/make_selftest.py` writes the reference ranking the page checks itself
 against at load.
@@ -111,6 +153,7 @@ app.js                         preprocessing, ONNX encoder, PQ search
 style.css
 pipeline/twinpaws_core.py      shared loading, PQ, metrics
 pipeline/stage_e_shipping.py   builds the shipped shard
+pipeline/stage_f_open_index.py builds the openly licensed public index
 pipeline/export_demo_assets.py thumbnails and label names
 tools/make_selftest.py         reference ranking for the load time self test
 docs/RESULTS.md                full measurements and what is not verified

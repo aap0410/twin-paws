@@ -117,3 +117,24 @@ button:disabled { background: #cfc6bc; cursor: not-allowed; }
 .note { color: var(--soft); font-size: .88rem; margin: .6rem 0 0; }
 footer { border-top: 1px solid var(--line); padding: 1.5rem 1.25rem 2.5rem; text-align: center; }
 footer p { max-width: 42rem; margin: 0 auto; color: var(--soft); font-size: .82rem; }
+
+/* Attribution on a result card. CC BY 2.0 requires the photographer's name
+   wherever the photo is shown, so this is a licence term, not decoration, and
+   it has to stay legible rather than fade into the card. */
+a.credit {
+  display: block;
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+}
+a.credit:hover,
+a.credit:focus-visible {
+  border-bottom-color: var(--accent);
+}
+
+.sourceline {
+  margin-top: 0.75rem;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  opacity: 0.75;
+}

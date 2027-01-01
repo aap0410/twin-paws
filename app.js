@@ -101,6 +101,12 @@ async function loadShard() {
   state.sp = new Uint8Array(state.n);
   for (let j = 0; j < state.n; j++) state.sp[j] = pets[j].sp;
 
+  const sl = $("sourceline");
+  if (sl && state.meta.license_name) {
+    sl.innerHTML = `Index photos from ${state.meta.source}, each one carrying a `
+      + `<a href="${state.meta.license}" target="_blank" rel="noopener noreferrer">`
+      + `${state.meta.license_name}</a> licence. Photographers are credited on every card.`;
+  }
   $("dIndex").textContent =
     `${state.n.toLocaleString()} pets, ${state.m} B each, ${state.meta.backbone}`;
   return performance.now() - t0;
@@ -215,6 +221,74 @@ function ageText(months) {
   return `${y} year${y === 1 ? "" : "s"}`;
 }
 
+// --- thumbnails ------------------------------------------------------------
+// Two index shapes. The PetFinder index keeps one JPEG per pet on disk. The
+// public index packs every thumbnail into one file and records a byte offset
+// per pet, so the host serves one object instead of thousands and a search
+// moves only the dozen ranges it needs. If the host ignores Range and sends the
+// whole file, notice it, keep that copy and slice it here instead.
+const thumbCache = new Map();
+let thumbsWhole = null;
+let rangeWorks = null;
+
+function packed() {
+  return !!(state.meta && state.meta.pets.length
+            && state.meta.pets[0].o !== undefined);
+}
+
+async function thumbURL(p) {
+  if (!packed()) return `thumbs/${p.id}.jpg`;
+  const key = `${p.o}:${p.n}`;
+  if (thumbCache.has(key)) return thumbCache.get(key);
+
+  let bytes = null;
+  if (rangeWorks !== false) {
+    try {
+      const r = await fetch(SHARD + "thumbs.bin", {
+        headers: { Range: `bytes=${p.o}-${p.o + p.n - 1}` },
+      });
+      const buf = new Uint8Array(await r.arrayBuffer());
+      if (r.status === 206 && buf.length === p.n) {
+        rangeWorks = true;
+        bytes = buf;
+      } else {
+        rangeWorks = false;
+        thumbsWhole = buf;
+      }
+    } catch {
+      rangeWorks = false;
+    }
+  }
+  if (bytes === null) {
+    if (!thumbsWhole) {
+      const r = await fetch(SHARD + "thumbs.bin");
+      thumbsWhole = new Uint8Array(await r.arrayBuffer());
+    }
+    bytes = thumbsWhole.subarray(p.o, p.o + p.n);
+  }
+  const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+  thumbCache.set(key, url);
+  return url;
+}
+
+function escapeHTML(t) {
+  return String(t).replace(/[&<>"']/g, c => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function describe(p) {
+  // The public index carries no breed labels, and CC BY 2.0 requires the
+  // photographer's name wherever the photo appears, so that is the caption.
+  if (p.au !== undefined) {
+    return { title: p.sp === 1 ? "Dog" : "Cat",
+             meta: `Photo by ${p.au}`,
+             href: p.ln || null };
+  }
+  return { title: L.breed[p.b1] || `Breed #${p.b1}`,
+           meta: `${L.colour[p.c1] || `Colour #${p.c1}`} · ${ageText(p.age)}`,
+           href: null };
+}
+
 function render(hits) {
   const wrap = $("results");
   wrap.innerHTML = "";
@@ -223,20 +297,25 @@ function render(hits) {
     const card = document.createElement("article");
     card.className = "card";
     card.dataset.i = p.i;
-    const breed = L.breed[p.b1] || `Breed #${p.b1}`;
-    const colour = L.colour[p.c1] || `Colour #${p.c1}`;
+    const d = describe(p);
+    const credit = d.href
+      ? `<a class="meta credit" href="${d.href}" target="_blank" rel="noopener noreferrer">${escapeHTML(d.meta)}</a>`
+      : `<p class="meta">${escapeHTML(d.meta)}</p>`;
     card.innerHTML = `
-      <div class="thumb" data-id="${p.id}"><span>${p.sp === 1 ? "Dog" : "Cat"}</span></div>
-      <h3>${breed}</h3>
-      <p class="meta">${colour} · ${ageText(p.age)}</p>
+      <div class="thumb"><span>${p.sp === 1 ? "Dog" : "Cat"}</span></div>
+      <h3>${escapeHTML(d.title)}</h3>
+      ${credit}
       <p class="score"><span style="width:${Math.max(0, score * 100).toFixed(0)}%"></span></p>
       <p class="num">${score.toFixed(3)} similarity</p>`;
     const t = card.querySelector(".thumb");
-    const im = new Image();
-    im.onload = () => { t.innerHTML = ""; t.appendChild(im); };
-    im.onerror = () => {};
-    im.alt = `${breed}`;
-    im.src = `thumbs/${p.id}.jpg`;
+    thumbURL(p).then(src => {
+      if (!src) return;
+      const im = new Image();
+      im.onload = () => { t.innerHTML = ""; t.appendChild(im); };
+      im.onerror = () => {};
+      im.alt = d.title;
+      im.src = src;
+    }).catch(() => {});
     wrap.appendChild(card);
   }
   $("resultsWrap").hidden = false;

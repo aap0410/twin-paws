@@ -1,13 +1,16 @@
-# The index artifacts are never committed. Anything built from the PetFinder.my
-# competition data cannot be redistributed (see README, "About the data"), and
-# the files are large besides.
-shard/
+# The competition data never leaves Kaggle.
+#
+# PetFinder.my rule B.4.b: a participant may not "transmit, duplicate, publish,
+# redistribute or otherwise provide or make available the Competition Data to
+# any party not participating in the Competition". Thumbnails cut from those
+# photos, and a table of those records, are that data. The measured analysis
+# lives in the Kaggle notebook, where the data is allowed to be.
+#
+# What this repo does publish is a second index built from Open Images photos
+# that each carry an explicit CC BY 2.0 grant, which is what shard/ holds.
+stage_e/
+demo/
 thumbs/
-probe/
 labels.json
-probes.json
-selftest.json
-*.onnx
-*.bin
 *.zip
 __pycache__/
